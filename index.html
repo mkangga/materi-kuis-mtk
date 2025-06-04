@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Penjelajah Matematika Kelas 10</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f0f4f8; /* Light blue-gray background */
+        }
+        .topic-card {
+            transition: transform 0.2s ease-in-out, box-shadow 0.2s ease-in-out;
+        }
+        .topic-card:hover:not(.locked) { /* .locked class might not be used anymore but kept for style consistency */
+            transform: translateY(-5px);
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+        }
+        /* .locked class might be redundant now but kept for potential future use or if a topic is explicitly marked as locked for other reasons */
+        .locked { 
+            opacity: 0.6;
+            cursor: not-allowed;
+            background-color: #e2e8f0; 
+        }
+        .completed {
+            border-left: 5px solid #4ade80; /* Green border for completed */
+        }
+        .modal {
+            display: none; /* Hidden by default, further ensured by inline style on modals */
+        }
+        .modal-content {
+            max-height: 80vh;
+            overflow-y: auto;
+        }
+        /* Custom scrollbar for modal content */
+        .modal-content::-webkit-scrollbar {
+            width: 8px;
+        }
+        .modal-content::-webkit-scrollbar-track {
+            background: #f1f1f1;
+            border-radius: 10px;
+        }
+        .modal-content::-webkit-scrollbar-thumb {
+            background: #888;
+            border-radius: 10px;
+        }
+        .modal-content::-webkit-scrollbar-thumb:hover {
+            background: #555;
+        }
+        .quiz-option:hover {
+            background-color: #e0f2fe; /* Light blue hover for quiz options */
+        }
+        .explanation-text {
+            background-color: #eef2ff; /* Light indigo background for explanations */
+            padding: 0.75rem; /* p-3 */
+            border-radius: 0.375rem; /* rounded-md */
+            margin-top: 0.5rem; /* mt-2 */
+            border-left: 4px solid #6366f1; /* border-l-4 border-indigo-500 */
+            font-size: 0.875rem; /* text-sm */
+            color: #374151; /* text-gray-700 */
+        }
+    </style>
+</head>
+<body class="text-gray-800">
+
+    <!-- Firebase Global Variables Setup Script -->
+    <script>
+        // These consts capture values potentially injected by the environment.
+        // Their scope is this script block.
+        const envAppId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id-math-explorer';
+        const envFirebaseConfigStr = typeof __firebase_config_str !== 'undefined' ? __firebase_config_str : '{}';
+        const envInitialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : undefined;
+
+        // Explicitly assign to window properties for the module script to pick up.
+        // This avoids potential shadowing or TDZ issues with the original __names.
+        window.APP_ID_FOR_MODULE = envAppId;
+        window.FIREBASE_CONFIG_STR_FOR_MODULE = envFirebaseConfigStr;
+        window.INITIAL_AUTH_TOKEN_FOR_MODULE = envInitialAuthToken;
+
+        console.log('[CONFIG_SCRIPT] APP_ID_FOR_MODULE initialized:', window.APP_ID_FOR_MODULE);
+        console.log('[CONFIG_SCRIPT] FIREBASE_CONFIG_STR_FOR_MODULE initialized:', window.FIREBASE_CONFIG_STR_FOR_MODULE !== '{}' ? 'Valid Config String' : 'Default Empty Config String');
+        console.log('[CONFIG_SCRIPT] INITIAL_AUTH_TOKEN_FOR_MODULE defined:', typeof window.INITIAL_AUTH_TOKEN_FOR_MODULE !== 'undefined');
+    </script>
+
+    <!-- Firebase SDK and App Logic Module -->
+    <script type="module">
+        // Import Firebase modules
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, updateDoc, onSnapshot, collection, writeBatch, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- App Initialization Constants (from window) ---
+        const MODULE_APP_ID = window.APP_ID_FOR_MODULE;
+        const MODULE_FIREBASE_CONFIG_STR = window.FIREBASE_CONFIG_STR_FOR_MODULE;
+        const MODULE_INITIAL_AUTH_TOKEN = window.INITIAL_AUTH_TOKEN_FOR_MODULE;
+        
+        console.log('[MODULE_SCRIPT] MODULE_APP_ID:', MODULE_APP_ID);
+        console.log('[MODULE_SCRIPT] MODULE_FIREBASE_CONFIG_STR:', MODULE_FIREBASE_CONFIG_STR !== '{}' ? 'Valid Config String' : 'Default Empty Config String');
+        console.log('[MODULE_SCRIPT] MODULE_INITIAL_AUTH_TOKEN defined:', typeof MODULE_INITIAL_AUTH_TOKEN !== 'undefined');
+
+
+        // --- App State and Firebase Instances ---
+        let app, auth, db, userId;
+        let userData = { // Default local user data
+            xp: 0,
+            level: 1,
+            completedTopics: [],
+            badges: [],
+            name: "Siswa Penjelajah"
+        };
+        let topicsData = []; // Will be populated by the main script (non-module)
+
+        // Function to initialize Firebase and handle auth
+        async function initializeFirebaseApp() {
+            try {
+                if (!MODULE_APP_ID || MODULE_APP_ID === 'default-app-id-math-explorer' || !MODULE_FIREBASE_CONFIG_STR || MODULE_FIREBASE_CONFIG_STR === '{}') {
+                    console.warn("Firebase config (APP_ID or CONFIG_STR) is missing or default. App will run with local data only.");
+                    document.getElementById('user-id-display').textContent = 'Mode Lokal: ID ' + (userId || crypto.randomUUID());
+                    // Dispatch event with default local data if Firebase isn't properly configured
+                    window.dispatchEvent(new CustomEvent('userDataLoaded', { detail: { ...userData } }));
+                    return;
+                }
+                
+                const firebaseConfig = JSON.parse(MODULE_FIREBASE_CONFIG_STR);
+                if (Object.keys(firebaseConfig).length === 0) { // Double check parsed config
+                    console.warn("Parsed Firebase config is empty. App will run with local data only.");
+                    document.getElementById('user-id-display').textContent = 'Mode Lokal: ID ' + (userId || crypto.randomUUID());
+                    window.dispatchEvent(new CustomEvent('userDataLoaded', { detail: { ...userData } }));
+                    return;
+                }
+                
+                app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+                setLogLevel('debug'); 
+
+                console.log("Firebase App ID (from module):", MODULE_APP_ID);
+
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        console.log("User is signed in with UID:", userId);
+                        document.getElementById('user-id-display').textContent = 'User ID: ' + userId;
+                        await loadUserData();
+                    } else {
+                        console.log("User is signed out. Attempting to sign in.");
+                        if (typeof MODULE_INITIAL_AUTH_TOKEN !== 'undefined' && MODULE_INITIAL_AUTH_TOKEN) {
+                            try {
+                                await signInWithCustomToken(auth, MODULE_INITIAL_AUTH_TOKEN);
+                                console.log("Signed in with custom token.");
+                            } catch (error) {
+                                console.error("Error signing in with custom token, trying anonymous:", error);
+                                await signInAnonymously(auth);
+                                console.log("Signed in anonymously after custom token failure.");
+                            }
+                        } else {
+                            await signInAnonymously(auth);
+                            console.log("Signed in anonymously.");
+                        }
+                    }
+                });
+
+            } catch (error) {
+                console.error("Error initializing Firebase or during auth:", error);
+                userId = crypto.randomUUID(); // Fallback user ID
+                document.getElementById('user-id-display').textContent = 'Mode Lokal (Error): ID ' + userId;
+                window.dispatchEvent(new CustomEvent('userDataLoaded', { detail: { ...userData } }));
+            }
+        }
+        
+        // --- Firestore Data Handling ---
+        function getUserDocRef() {
+            if (!db || !userId || !MODULE_APP_ID) { // Added MODULE_APP_ID check
+                 console.warn("Cannot get UserDocRef: db, userId, or MODULE_APP_ID is missing.");
+                 return null;
+            }
+            // Path: /artifacts/{appId}/users/{userId}/gamifiedLearningData/userData
+            return doc(db, "artifacts", MODULE_APP_ID, "users", userId, "gamifiedLearningData", "userData");
+        }
+
+        async function loadUserData() {
+            if (!db || !userId) {
+                console.log("Firestore not available or user not authenticated. Using local data for loadUserData.");
+                window.dispatchEvent(new CustomEvent('userDataLoaded', { detail: { ...userData } }));
+                return;
+            }
+
+            const userDocRef = getUserDocRef();
+            if (!userDocRef) {
+                 console.warn("UserDocRef is null in loadUserData. Using local data.");
+                 window.dispatchEvent(new CustomEvent('userDataLoaded', { detail: { ...userData } }));
+                 return;
+            }
+
+            try {
+                const docSnap = await getDoc(userDocRef);
+                if (docSnap.exists()) {
+                    const loadedData = docSnap.data();
+                    userData = {
+                        xp: loadedData.xp || 0,
+                        level: loadedData.level || 1,
+                        completedTopics: Array.isArray(loadedData.completedTopics) ? loadedData.completedTopics : [],
+                        badges: Array.isArray(loadedData.badges) ? loadedData.badges : [],
+                        name: loadedData.name || "Siswa Penjelajah"
+                    };
+                    console.log("User data loaded from Firestore:", userData);
+                } else {
+                    console.log("No user data found in Firestore. Creating new document with default data.");
+                    await setDoc(userDocRef, userData); 
+                }
+            } catch (error) {
+                console.error("Error loading user data from Firestore:", error);
+            }
+            window.dispatchEvent(new CustomEvent('userDataLoaded', { detail: { ...userData } }));
+
+            // Setup real-time listener for user data
+            onSnapshot(userDocRef, (doc) => {
+                if (doc.exists()) {
+                    const updatedData = doc.data();
+                     userData = {
+                        xp: updatedData.xp || 0,
+                        level: updatedData.level || 1,
+                        completedTopics: Array.isArray(updatedData.completedTopics) ? updatedData.completedTopics : [],
+                        badges: Array.isArray(updatedData.badges) ? updatedData.badges : [],
+                        name: updatedData.name || "Siswa Penjelajah"
+                    };
+                    console.log("Real-time user data update:", userData);
+                    window.dispatchEvent(new CustomEvent('userDataUpdated', { detail: { ...userData } }));
+                }
+            }, (error) => {
+                console.error("Error in onSnapshot listener for user data:", error);
+            });
+        }
+
+        async function saveUserData(newUserDataToSave) {
+             // Ensure newUserDataToSave is a complete object, merging with current userData
+            const fullDataToSave = { ...userData, ...newUserDataToSave };
+
+            if (!db || !userId) {
+                console.log("Firestore not available or user not authenticated. Skipping save, updating local only.");
+                userData = fullDataToSave; // Update local userData directly
+                window.dispatchEvent(new CustomEvent('userDataUpdated', { detail: { ...userData } }));
+                return;
+            }
+            const userDocRef = getUserDocRef();
+            if (!userDocRef) {
+                console.warn("UserDocRef is null in saveUserData. Skipping save, updating local only.");
+                userData = fullDataToSave;
+                window.dispatchEvent(new CustomEvent('userDataUpdated', { detail: { ...userData } }));
+                return;
+            }
+
+            try {
+                await setDoc(userDocRef, fullDataToSave, { merge: true }); // Use the merged fullDataToSave
+                console.log("User data saved to Firestore:", fullDataToSave);
+                // userData is already updated by onSnapshot, or if not, should be updated here.
+                // However, to ensure consistency before onSnapshot might fire:
+                userData = fullDataToSave; 
+            } catch (error) {
+                console.error("Error saving user data to Firestore:", error);
+            }
+        }
+        
+        // Expose functions to global scope for the main script (non-module)
+        window.firebaseApp = {
+            initializeFirebaseApp,
+            // loadUserData, // Not directly called from outside anymore, happens via onAuthStateChanged
+            saveUserData,
+            getUserData: () => userData,
+            // getTopicsData: () => topicsData, // topicsData is local to module, set by main script
+            setTopicsData: (newTopics) => { topicsData = newTopics; }
+        };
+
+    </script>
+
+    <!-- Header -->
+    <header class="bg-gradient-to-r from-blue-600 to-indigo-700 text-white p-6 shadow-lg">
+        <div class="container mx-auto flex flex-col sm:flex-row justify-between items-center">
+            <h1 class="text-3xl font-bold tracking-tight">🚀 Penjelajah Matematika</h1>
+            <div id="user-stats" class="mt-4 sm:mt-0 text-right">
+                <p id="user-name" class="text-lg font-semibold">Siswa Penjelajah</p>
+                <p>Level: <span id="user-level" class="font-bold">1</span> | XP: <span id="user-xp" class="font-bold">0</span></p>
+                <p id="user-id-display" class="text-xs mt-1 opacity-75">User ID: Memuat...</p>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="container mx-auto p-4 md:p-8">
+        <!-- Badges Section -->
+        <section id="badges-section" class="mb-8 p-6 bg-white rounded-xl shadow-lg">
+            <h2 class="text-2xl font-semibold mb-4 text-indigo-600">Lencana Saya 🏅</h2>
+            <div id="badges-container" class="flex flex-wrap gap-4">
+                <p class="text-gray-500">Belum ada lencana yang didapatkan. Ayo mulai belajar!</p>
+            </div>
+        </section>
+
+        <!-- Topics Section -->
+        <section id="topics-section">
+            <h2 class="text-2xl font-semibold mb-6 text-indigo-600">Peta Penjelajahan 🗺️</h2>
+            <div id="topics-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                <!-- Topic cards will be injected here by JavaScript -->
+            </div>
+        </section>
+    </main>
+
+    <!-- Modal for Topic Content and Quiz -->
+    <div id="topic-modal" class="modal fixed inset-0 bg-gray-800 bg-opacity-75 flex items-center justify-center p-4 z-50" style="display: none;">
+        <div class="modal-content bg-white p-6 md:p-8 rounded-xl shadow-2xl w-full max-w-2xl transform transition-all scale-95 opacity-0">
+            <div class="flex justify-between items-center mb-6">
+                <h3 id="modal-title" class="text-2xl font-bold text-indigo-700">Judul Topik</h3>
+                <button id="close-modal-btn" class="text-gray-500 hover:text-red-600 text-2xl">&times;</button>
+            </div>
+            <div id="modal-body" class="text-gray-700">
+                <!-- Content or Quiz will be injected here -->
+            </div>
+            <div id="modal-actions" class="mt-6 flex justify-end space-x-3">
+                <!-- Action buttons like "Mulai Kuis" or "Submit" -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Custom Message/Alert Modal -->
+    <div id="message-modal" class="modal fixed inset-0 bg-gray-800 bg-opacity-50 flex items-center justify-center p-4 z-50" style="display: none;">
+        <div class="bg-white p-6 rounded-lg shadow-xl w-full max-w-sm text-center">
+            <h4 id="message-modal-title" class="text-xl font-semibold mb-3">Pemberitahuan</h4>
+            <p id="message-modal-text" class="text-gray-700 mb-4">Isi pesan.</p>
+            <button id="message-modal-close-btn" class="bg-blue-500 hover:bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg">Tutup</button>
+        </div>
+    </div>
+
+    <footer class="text-center p-6 mt-12 text-gray-600 border-t border-gray-300">
+        <p>&copy; <span id="current-year"></span> Tim Penjelajah Matematika. Belajar Jadi Seru!</p>
+    </footer>
+
+    <script>
+        // --- DOM Elements ---
+        const topicsContainer = document.getElementById('topics-container');
+        const userLevelDisplay = document.getElementById('user-level');
+        const userXpDisplay = document.getElementById('user-xp');
+        const userNameDisplay = document.getElementById('user-name');
+        const badgesContainer = document.getElementById('badges-container');
+        
+        const topicModal = document.getElementById('topic-modal');
+        const modalTitle = document.getElementById('modal-title');
+        const modalBody = document.getElementById('modal-body');
+        const modalActions = document.getElementById('modal-actions');
+        const closeModalBtn = document.getElementById('close-modal-btn');
+
+        const messageModal = document.getElementById('message-modal');
+        const messageModalTitle = document.getElementById('message-modal-title');
+        const messageModalText = document.getElementById('message-modal-text');
+        const messageModalCloseBtn = document.getElementById('message-modal-close-btn');
+        
+        document.getElementById('current-year').textContent = new Date().getFullYear();
+
+        // --- Game Data (Initial Topics) ---
+        // Prerequisites removed to unlock all topics by default
+        const initialTopics = [
+            {
+                id: 'fungsi_dasar',
+                name: 'Pulau Fungsi Dasar',
+                description: 'Memahami konsep dasar fungsi, domain, kodomain, dan range. Mengenal jenis fungsi sederhana.',
+                content: `
+                    <h4 class="text-xl font-semibold mb-3 text-indigo-600">Selamat Datang di Pulau Fungsi Dasar!</h4>
+                    <p class="mb-2">Fungsi dalam matematika adalah aturan yang menghubungkan setiap elemen dari satu himpunan (disebut <strong>domain</strong> atau daerah asal) ke tepat satu elemen dari himpunan lain (disebut <strong>kodomain</strong> atau daerah kawan).</p>
+                    <p class="mb-2">Himpunan semua nilai output yang mungkin dari fungsi disebut <strong>range</strong> atau daerah hasil.</p>
+                    <p class="mb-4">Contoh sederhana: Jika kita punya fungsi <code class="bg-gray-200 p-1 rounded">f(x) = x + 2</code>. Jika domainnya adalah {1, 2, 3}, maka:</p>
+                    <ul class="list-disc list-inside mb-3 pl-4">
+                        <li>f(1) = 1 + 2 = 3</li>
+                        <li>f(2) = 2 + 2 = 4</li>
+                        <li>f(3) = 3 + 2 = 5</li>
+                    </ul>
+                    <p>Maka, range-nya adalah {3, 4, 5}.</p>
+                    <h5 class="text-lg font-semibold mt-4 mb-2 text-indigo-500">Materi untuk Dipelajari:</h5>
+                    <ul class="list-disc list-inside pl-4 space-y-1">
+                        <li>Pengertian Fungsi, Notasi Fungsi</li>
+                        <li>Domain, Kodomain, Range</li>
+                        <li>Fungsi Linear (contoh: f(x) = ax + b)</li>
+                        <li>Fungsi Konstan (contoh: f(x) = c)</li>
+                    </ul>
+                `,
+                quiz: [
+                    { 
+                        question: "Himpunan semua nilai input yang mungkin untuk sebuah fungsi disebut...", 
+                        options: ["Range", "Kodomain", "Domain", "Variabel"], 
+                        answer: "Domain",
+                        explanation: "<strong>Domain</strong> adalah himpunan semua nilai masukan (input) yang mungkin untuk sebuah fungsi. <strong>Kodomain</strong> adalah himpunan semua nilai keluaran (output) yang mungkin, sedangkan <strong>Range</strong> adalah himpunan nilai keluaran aktual dari fungsi tersebut."
+                    },
+                    { 
+                        question: "Jika f(x) = 2x - 1, berapakah nilai f(3)?", 
+                        options: ["3", "4", "5", "6"], 
+                        answer: "5",
+                        explanation: "Untuk mencari f(3), substitusikan x = 3 ke dalam fungsi: f(3) = 2(3) - 1 = 6 - 1 = 5."
+                    }
+                ],
+                badge: "🌟 Pengenal Fungsi",
+                xpAward: 50
+            },
+            {
+                id: 'fungsi_kuadrat',
+                name: 'Gunung Fungsi Kuadrat',
+                description: 'Menjelajahi bentuk umum, grafik parabola, sumbu simetri, dan nilai optimum fungsi kuadrat.',
+                content: `
+                    <h4 class="text-xl font-semibold mb-3 text-indigo-600">Mendaki Gunung Fungsi Kuadrat!</h4>
+                    <p class="mb-2">Fungsi kuadrat adalah fungsi polinomial dengan variabel pangkat tertinggi dua. Bentuk umumnya adalah <code class="bg-gray-200 p-1 rounded">f(x) = ax² + bx + c</code>, di mana <code class="bg-gray-200 p-1 rounded">a ≠ 0</code>.</p>
+                    <p class="mb-2">Grafik dari fungsi kuadrat berbentuk <strong>parabola</strong>. Jika <code class="bg-gray-200 p-1 rounded">a > 0</code>, parabola terbuka ke atas. Jika <code class="bg-gray-200 p-1 rounded">a < 0</code>, parabola terbuka ke bawah.</p>
+                    <h5 class="text-lg font-semibold mt-4 mb-2 text-indigo-500">Konsep Penting:</h5>
+                    <ul class="list-disc list-inside pl-4 space-y-1">
+                        <li>Bentuk Umum: f(x) = ax² + bx + c</li>
+                        <li>Diskriminan (D = b² - 4ac): Menentukan sifat akar-akar dan posisi grafik terhadap sumbu-x.</li>
+                        <li>Sumbu Simetri: x = -b / (2a)</li>
+                        <li>Nilai Optimum (Puncak/Lembah): y = -D / (4a)</li>
+                        <li>Menggambar Grafik Parabola (menentukan titik potong sumbu, titik puncak)</li>
+                    </ul>
+                `,
+                quiz: [
+                    { 
+                        question: "Bentuk umum fungsi kuadrat adalah...", 
+                        options: ["f(x) = ax + b", "f(x) = ax² + bx + c", "f(x) = c", "f(x) = ax³"], 
+                        answer: "f(x) = ax² + bx + c",
+                        explanation: "Bentuk umum fungsi kuadrat adalah f(x) = ax² + bx + c, di mana a, b, dan c adalah konstanta dan a ≠ 0."
+                    },
+                    { 
+                        question: "Jika koefisien 'a' pada fungsi kuadrat bernilai positif, maka grafik parabolanya akan terbuka ke...", 
+                        options: ["Atas", "Bawah", "Kanan", "Kiri"], 
+                        answer: "Atas",
+                        explanation: "Pada fungsi kuadrat f(x) = ax² + bx + c, jika nilai a > 0 (positif), maka parabola akan terbuka ke atas. Jika a < 0 (negatif), parabola terbuka ke bawah."
+                    },
+                    { 
+                        question: "Rumus sumbu simetri untuk f(x) = ax² + bx + c adalah...", 
+                        options: ["x = b/2a", "x = -b/a", "x = -b/2a", "x = -D/4a"], 
+                        answer: "x = -b/2a",
+                        explanation: "Sumbu simetri dari grafik fungsi kuadrat f(x) = ax² + bx + c diberikan oleh rumus x = -b / (2a)."
+                    }
+                ],
+                badge: "🏆 Master Parabola",
+                xpAward: 75
+            },
+            {
+                id: 'trigonometri_dasar',
+                name: 'Lembah Trigonometri',
+                description: 'Mempelajari perbandingan trigonometri (sin, cos, tan) pada segitiga siku-siku dan sudut istimewa.',
+                content: `
+                    <h4 class="text-xl font-semibold mb-3 text-indigo-600">Ekspedisi Lembah Trigonometri!</h4>
+                    <p class="mb-2">Trigonometri adalah cabang matematika yang mempelajari hubungan antara panjang sisi dan besar sudut pada segitiga.</p>
+                    <p class="mb-2">Pada segitiga siku-siku, kita mengenal perbandingan dasar:</p>
+                    <ul class="list-disc list-inside mb-3 pl-4">
+                        <li><strong>Sinus (sin)</strong> suatu sudut = (sisi depan sudut) / (sisi miring)</li>
+                        <li><strong>Cosinus (cos)</strong> suatu sudut = (sisi samping sudut) / (sisi miring)</li>
+                        <li><strong>Tangen (tan)</strong> suatu sudut = (sisi depan sudut) / (sisi samping sudut)</li>
+                    </ul>
+                    <h5 class="text-lg font-semibold mt-4 mb-2 text-indigo-500">Sudut Istimewa:</h5>
+                    <p class="mb-2">Penting untuk menghafal nilai trigonometri untuk sudut-sudut istimewa (0°, 30°, 45°, 60°, 90°).</p>
+                    <p>Contoh: sin(30°) = 1/2, cos(60°) = 1/2, tan(45°) = 1.</p>
+                `,
+                quiz: [
+                    { 
+                        question: "Perbandingan 'sisi depan sudut / sisi miring' pada segitiga siku-siku disebut...", 
+                        options: ["Sinus", "Cosinus", "Tangen", "Kosekan"], 
+                        answer: "Sinus",
+                        explanation: "Sinus (sin) sebuah sudut pada segitiga siku-siku didefinisikan sebagai perbandingan antara panjang sisi di depan sudut tersebut dengan panjang sisi miring (hipotenusa)."
+                    },
+                    { 
+                        question: "Berapakah nilai dari cos(0°)?", 
+                        options: ["0", "1/2", "√3/2", "1"], 
+                        answer: "1",
+                        explanation: "Nilai cosinus untuk sudut 0° adalah 1. Ini merupakan salah satu nilai sudut istimewa dalam trigonometri."
+                    },
+                    { 
+                        question: "Jika sin(A) = 3/5 dan A adalah sudut lancip, maka cos(A) adalah...", 
+                        options: ["3/5", "4/5", "5/4", "5/3"], 
+                        answer: "4/5",
+                        explanation: "Gunakan identitas trigonometri sin²(A) + cos²(A) = 1. Jika sin(A) = 3/5, maka (3/5)² + cos²(A) = 1. Sehingga, 9/25 + cos²(A) = 1. cos²(A) = 1 - 9/25 = 16/25. Maka, cos(A) = √(16/25) = 4/5 (karena A lancip, cos(A) positif)."
+                    }
+                ],
+                badge: "📐 Ksatria Sudut",
+                xpAward: 100
+            },
+            {
+                id: 'peluang_dasar',
+                name: 'Labirin Peluang',
+                description: 'Menguak misteri peluang kejadian sederhana dan ruang sampel.',
+                content: `
+                    <h4 class="text-xl font-semibold mb-3 text-indigo-600">Memasuki Labirin Peluang!</h4>
+                    <p class="mb-2">Peluang adalah ukuran kemungkinan terjadinya suatu kejadian. Nilai peluang berkisar antara 0 (tidak mungkin terjadi) hingga 1 (pasti terjadi).</p>
+                    <h5 class="text-lg font-semibold mt-4 mb-2 text-indigo-500">Konsep Dasar:</h5>
+                    <ul class="list-disc list-inside pl-4 space-y-1">
+                        <li>Ruang Sampel (S): Himpunan semua hasil yang mungkin dari suatu percobaan.</li>
+                        <li>Titik Sampel: Setiap anggota dari ruang sampel.</li>
+                        <li>Kejadian (A): Himpunan bagian dari ruang sampel.</li>
+                        <li>Peluang Kejadian A: P(A) = n(A) / n(S), di mana n(A) adalah banyaknya anggota A dan n(S) adalah banyaknya anggota S.</li>
+                    </ul>
+                `,
+                quiz: [
+                    { 
+                        question: "Pada pelemparan sebuah dadu, berapa peluang munculnya mata dadu ganjil?", 
+                        options: ["1/6", "2/6", "3/6", "4/6"], 
+                        answer: "3/6",
+                        explanation: "Ruang sampel pelemparan dadu S = {1, 2, 3, 4, 5, 6}, jadi n(S) = 6. Kejadian muncul mata dadu ganjil A = {1, 3, 5}, jadi n(A) = 3. Peluang P(A) = n(A)/n(S) = 3/6 (atau 1/2)."
+                    },
+                    { 
+                        question: "Nilai peluang suatu kejadian yang pasti terjadi adalah...", 
+                        options: ["0", "0.5", "1", "-1"], 
+                        answer: "1",
+                        explanation: "Peluang suatu kejadian berkisar antara 0 dan 1. Jika suatu kejadian pasti terjadi, peluangnya adalah 1. Jika tidak mungkin terjadi, peluangnya 0."
+                    }
+                ],
+                badge: "🎲 Ahli Probabilitas",
+                xpAward: 60
+            }
+        ];
+        const topics = JSON.parse(JSON.stringify(initialTopics)); 
+
+        let appLocalUser = {
+            xp: 0,
+            level: 1,
+            completedTopics: [],
+            badges: [],
+            name: "Siswa Penjelajah Lokal" 
+        };
+        let currentTopicId = null; 
+
+        function getActiveUserData() {
+            if (window.firebaseApp && window.firebaseApp.getUserData) {
+                const fbUser = window.firebaseApp.getUserData();
+                if (fbUser && (fbUser.name !== "Siswa Penjelajah" || fbUser.xp > 0 || fbUser.completedTopics.length > 0)) {
+                    return fbUser;
+                }
+            }
+            return appLocalUser;
+        }
+
+        function updateUI() {
+            const currentUserData = getActiveUserData();
+            userLevelDisplay.textContent = currentUserData.level;
+            userXpDisplay.textContent = currentUserData.xp;
+            userNameDisplay.textContent = currentUserData.name || "Siswa Penjelajah";
+            badgesContainer.innerHTML = ''; 
+            if (currentUserData.badges && currentUserData.badges.length > 0) {
+                currentUserData.badges.forEach(badgeText => {
+                    const badgeEl = document.createElement('span');
+                    badgeEl.className = 'bg-yellow-200 text-yellow-800 text-sm font-semibold px-3 py-1 rounded-full shadow';
+                    badgeEl.textContent = badgeText;
+                    badgesContainer.appendChild(badgeEl);
+                });
+            } else {
+                badgesContainer.innerHTML = '<p class="text-gray-500">Belum ada lencana yang didapatkan. Ayo mulai belajar!</p>';
+            }
+            renderTopics();
+        }
+
+        function calculateLevel(xp) {
+            return Math.floor(xp / 100) + 1;
+        }
+
+        function addXP(points) {
+            let currentUserData = getActiveUserData(); 
+            currentUserData.xp += points;
+            const newLevel = calculateLevel(currentUserData.xp);
+            if (newLevel > currentUserData.level) {
+                currentUserData.level = newLevel;
+                showMessage("Naik Level!", `Selamat! Kamu telah mencapai Level ${newLevel}!`);
+            }
+            if (window.firebaseApp && window.firebaseApp.saveUserData) {
+                window.firebaseApp.saveUserData({ xp: currentUserData.xp, level: currentUserData.level });
+            } else {
+                appLocalUser.xp = currentUserData.xp;
+                appLocalUser.level = currentUserData.level;
+            }
+            updateUI(); 
+        }
+
+        function completeTopic(topicIdToComplete) {
+            let currentUserData = getActiveUserData();
+            const topic = topics.find(t => t.id === topicIdToComplete);
+            if (!currentUserData.completedTopics.includes(topicIdToComplete)) {
+                currentUserData.completedTopics.push(topicIdToComplete);
+                if (topic) {
+                    addXP(topic.xpAward || 50); 
+                    if (topic.badge && !currentUserData.badges.includes(topic.badge)) {
+                        currentUserData.badges.push(topic.badge);
+                        showMessage("Lencana Baru!", `Kamu mendapatkan lencana: ${topic.badge}!`);
+                    }
+                }
+                if (window.firebaseApp && window.firebaseApp.saveUserData) {
+                    window.firebaseApp.saveUserData({ 
+                        completedTopics: [...currentUserData.completedTopics], 
+                        badges: [...currentUserData.badges] 
+                    });
+                } else {
+                    appLocalUser.completedTopics = [...currentUserData.completedTopics];
+                    appLocalUser.badges = [...currentUserData.badges];
+                }
+                updateUI(); 
+            }
+        }
+        
+        function isTopicUnlocked(topic) {
+            const currentUserData = getActiveUserData();
+            if (!topic.prerequisites || topic.prerequisites.length === 0) {
+                return true;
+            }
+            return topic.prerequisites.every(prereqId => currentUserData.completedTopics.includes(prereqId));
+        }
+
+        function renderTopics() {
+            topicsContainer.innerHTML = ''; 
+            const currentUserData = getActiveUserData();
+
+            topics.forEach(topic => {
+                const card = document.createElement('div');
+                card.className = 'topic-card bg-white p-6 rounded-xl shadow-lg cursor-pointer border-l-4 border-transparent';
+                
+                const unlocked = isTopicUnlocked(topic); 
+                const completed = currentUserData.completedTopics.includes(topic.id);
+
+                if (completed) {
+                    card.classList.add('completed', 'border-green-500');
+                    card.classList.remove('border-transparent');
+                } 
+                
+                let statusIcon = '';
+                if (completed) statusIcon = '✅';
+                else statusIcon = '📖'; 
+
+                card.innerHTML = `
+                    <h3 class="text-xl font-semibold mb-2 text-indigo-700">${statusIcon} ${topic.name}</h3>
+                    <p class="text-gray-600 text-sm mb-3">${topic.description}</p>
+                    ${completed ? '<p class="text-xs text-green-600 font-medium">Sudah Dipelajari!</p>' : ''}
+                `;
+                
+                card.addEventListener('click', () => openTopicModal(topic.id));
+                topicsContainer.appendChild(card);
+            });
+        }
+
+        function openTopicModal(topicIdToOpen) {
+            currentTopicId = topicIdToOpen;
+            const topic = topics.find(t => t.id === topicIdToOpen);
+            if (!topic) return;
+
+            const currentUserData = getActiveUserData();
+            const completed = currentUserData.completedTopics.includes(topicIdToOpen);
+
+            modalTitle.textContent = topic.name;
+            modalBody.innerHTML = topic.content; 
+            modalActions.innerHTML = ''; 
+
+            if (completed) {
+                modalBody.innerHTML += `<p class="mt-4 p-3 bg-green-100 text-green-700 rounded-md font-semibold">🎉 Selamat! Kamu sudah menyelesaikan topik ini.</p>`;
+                const reviewBtn = document.createElement('button');
+                reviewBtn.className = 'bg-gray-300 hover:bg-gray-400 text-gray-800 font-semibold py-2 px-4 rounded-lg';
+                reviewBtn.textContent = 'Tutup';
+                reviewBtn.onclick = closeTopicModal;
+                modalActions.appendChild(reviewBtn);
+            } else if (topic.quiz && topic.quiz.length > 0) {
+                const startQuizBtn = document.createElement('button');
+                startQuizBtn.className = 'bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 px-4 rounded-lg shadow-md transition duration-150 ease-in-out';
+                startQuizBtn.textContent = 'Mulai Kuis!';
+                startQuizBtn.onclick = () => startQuiz(topicIdToOpen);
+                modalActions.appendChild(startQuizBtn);
+            } else { 
+                const markCompleteBtn = document.createElement('button');
+                markCompleteBtn.className = 'bg-green-500 hover:bg-green-600 text-white font-semibold py-2 px-4 rounded-lg';
+                markCompleteBtn.textContent = 'Tandai Selesai';
+                markCompleteBtn.onclick = () => {
+                    completeTopic(topicIdToOpen);
+                    closeTopicModal();
+                    showMessage("Topik Selesai!", `Kamu telah menyelesaikan ${topic.name}.`);
+                };
+                modalActions.appendChild(markCompleteBtn);
+            }
+            
+            topicModal.style.display = 'flex';
+            setTimeout(() => { 
+                topicModal.querySelector('.modal-content').classList.remove('scale-95', 'opacity-0');
+                topicModal.querySelector('.modal-content').classList.add('scale-100', 'opacity-100');
+            }, 50);
+        }
+
+        function startQuiz(topicIdForQuiz) {
+            const topic = topics.find(t => t.id === topicIdForQuiz);
+            if (!topic || !topic.quiz) return;
+            
+            modalTitle.textContent = `Kuis: ${topic.name}`;
+            let quizHTML = '<form id="quiz-form">';
+            topic.quiz.forEach((q, index) => {
+                quizHTML += `<div class="mb-6 p-4 border border-gray-200 rounded-lg bg-gray-50">
+                                <p class="font-semibold mb-3 text-gray-700">${index + 1}. ${q.question}</p>
+                                <div class="space-y-2">`;
+                const shuffledOptions = [...q.options].sort(() => Math.random() - 0.5);
+                shuffledOptions.forEach(option => {
+                    quizHTML += `<label class="block p-3 rounded-md border border-gray-300 hover:bg-indigo-100 cursor-pointer transition-colors">
+                                    <input type="radio" name="question-${index}" value="${option}" class="mr-2 accent-indigo-600">
+                                    ${option}
+                                 </label>`;
+                });
+                quizHTML += `</div></div>`;
+            });
+            quizHTML += '</form>';
+            modalBody.innerHTML = quizHTML;
+
+            modalActions.innerHTML = ''; 
+            const submitQuizBtn = document.createElement('button');
+            submitQuizBtn.className = 'bg-green-500 hover:bg-green-600 text-white font-semibold py-2 px-4 rounded-lg shadow-md';
+            submitQuizBtn.textContent = 'Kumpulkan Jawaban';
+            submitQuizBtn.onclick = () => submitQuiz(topicIdForQuiz);
+            modalActions.appendChild(submitQuizBtn);
+        }
+
+        function submitQuiz(topicIdFromQuiz) {
+            const topic = topics.find(t => t.id === topicIdFromQuiz);
+            if (!topic || !topic.quiz) return;
+
+            let score = 0;
+            let firstIncorrectQuestionHTML = ""; // Untuk menyimpan HTML pembahasan jawaban salah pertama
+
+            const form = document.getElementById('quiz-form');
+            topic.quiz.forEach((q, index) => {
+                const radioButtons = form.elements[`question-${index}`];
+                let selectedOption = "";
+                if (radioButtons.value) { 
+                    selectedOption = radioButtons.value;
+                } else if (radioButtons.length) { 
+                     for(const rb of radioButtons) {
+                        if (rb.checked) {
+                            selectedOption = rb.value;
+                            break;
+                        }
+                    }
+                }
+
+                if (selectedOption === q.answer) {
+                    score++;
+                } else {
+                    // Jika jawaban salah dan ini adalah yang pertama, simpan pembahasannya
+                    if (firstIncorrectQuestionHTML === "" && q.explanation) {
+                        firstIncorrectQuestionHTML = `
+                            <p class="font-semibold mt-3">Pertanyaan yang salah:</p>
+                            <p class="text-sm italic">"${q.question}"</p>
+                            <p class="font-semibold mt-2">Pembahasan:</p>
+                            <div class="explanation-text text-left">${q.explanation}</div>`;
+                    }
+                }
+            });
+
+            if (score === topic.quiz.length) {
+                completeTopic(topicIdFromQuiz); 
+                closeTopicModal();
+                showMessage("Kuis Selesai! 🎉", `Selamat! Kamu menjawab semua soal dengan benar untuk topik ${topic.name}.`);
+            } else {
+                let messageText = `Kamu menjawab ${score} dari ${topic.quiz.length} soal dengan benar. Silakan pelajari lagi materinya dan coba kuisnya kembali.`;
+                if (firstIncorrectQuestionHTML) {
+                    messageText += firstIncorrectQuestionHTML;
+                }
+                showMessage("Coba Lagi! 🧐", messageText, "Peringatan");
+            }
+        }
+
+        function closeTopicModal() {
+            topicModal.querySelector('.modal-content').classList.add('scale-95', 'opacity-0');
+            topicModal.querySelector('.modal-content').classList.remove('scale-100', 'opacity-100');
+            setTimeout(() => {
+                topicModal.style.display = 'none';
+            }, 200); 
+        }
+
+        function showMessage(title, text, type = "Sukses") {
+            const finalTitle = title || ""; 
+            const finalText = text || "";   
+            if (finalTitle.trim() === "" && finalText.trim() === "") {
+                console.warn("showMessage: Both title and text are empty. Modal will not be shown.");
+                return; 
+            }
+            messageModalTitle.textContent = finalTitle;
+            messageModalText.innerHTML = finalText; // Menggunakan innerHTML untuk membolehkan format HTML dalam teks pembahasan
+            
+            // Sesuaikan lebar modal jika ada pembahasan (teks panjang)
+            const messageModalContent = messageModal.querySelector('.bg-white');
+            if (text.includes("explanation-text")) { // Cek jika ada pembahasan
+                messageModalContent.classList.remove('max-w-sm');
+                messageModalContent.classList.add('max-w-md'); // Lebar sedikit lebih besar
+            } else {
+                messageModalContent.classList.remove('max-w-md');
+                messageModalContent.classList.add('max-w-sm'); // Kembali ke lebar normal
+            }
+
+            if (type === "Peringatan") {
+                messageModalTitle.className = "text-xl font-semibold mb-3 text-yellow-600";
+                messageModalCloseBtn.className = "bg-yellow-500 hover:bg-yellow-600 text-white font-semibold py-2 px-4 rounded-lg";
+            } else if (type === "Error") {
+                messageModalTitle.className = "text-xl font-semibold mb-3 text-red-600";
+                messageModalCloseBtn.className = "bg-red-500 hover:bg-red-600 text-white font-semibold py-2 px-4 rounded-lg";
+            } else { 
+                messageModalTitle.className = "text-xl font-semibold mb-3 text-green-600";
+                messageModalCloseBtn.className = "bg-green-500 hover:bg-green-600 text-white font-semibold py-2 px-4 rounded-lg";
+            }
+            messageModal.style.display = 'flex';
+        }
+
+        function closeMessageModal() {
+            messageModal.style.display = 'none';
+        }
+
+        // --- Event Listeners ---
+        closeModalBtn.addEventListener('click', closeTopicModal);
+        messageModalCloseBtn.addEventListener('click', closeMessageModal);
+        window.addEventListener('click', (event) => { 
+            if (event.target === topicModal) closeTopicModal();
+            if (event.target === messageModal) closeMessageModal();
+        });
+        
+        // --- Initialization on DOMContentLoaded ---
+        document.addEventListener('DOMContentLoaded', () => {
+            console.log('[MAIN_SCRIPT] DOMContentLoaded event fired.');
+            if (typeof window.APP_ID_FOR_MODULE === 'undefined' || typeof window.FIREBASE_CONFIG_STR_FOR_MODULE === 'undefined') {
+                console.error("[MAIN_SCRIPT] CRITICAL: Firebase config variables not set on window by the time DOMContentLoaded fires.");
+                document.getElementById('user-id-display').textContent = 'Error: Konfigurasi Gagal Dimuat (DOMReady).';
+                updateUI(); 
+                return; 
+            }
+            if (window.firebaseApp && window.firebaseApp.setTopicsData) {
+                window.firebaseApp.setTopicsData(topics);
+            }
+            if (window.firebaseApp && window.firebaseApp.initializeFirebaseApp) {
+                 console.log('[MAIN_SCRIPT] Initializing Firebase App...');
+                 window.firebaseApp.initializeFirebaseApp();
+            } else {
+                console.warn("[MAIN_SCRIPT] Firebase module or initializeFirebaseApp function not found. Running in local mode.");
+                updateUI(); 
+            }
+        });
+
+        window.addEventListener('userDataLoaded', (event) => {
+            console.log("[MAIN_SCRIPT] Event: userDataLoaded", event.detail);
+            appLocalUser = { ...appLocalUser, ...event.detail }; 
+            updateUI();
+        });
+
+        window.addEventListener('userDataUpdated', (event) => {
+            console.log("[MAIN_SCRIPT] Event: userDataUpdated", event.detail);
+            appLocalUser = { ...appLocalUser, ...event.detail };
+            updateUI();
+        });
+
+    </script>
+</body>
+</html>
